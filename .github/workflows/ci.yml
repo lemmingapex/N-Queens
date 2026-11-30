@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  make:
+    name: make / ${{ matrix.os }} / ${{ matrix.cxx }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cxx: g++
+          - os: ubuntu-latest
+            cxx: clang++
+          - os: macos-latest
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j CXX=${{ matrix.cxx }} CXXFLAGS="-O2 -g -Werror"
+      - name: Test
+        run: make test CXX=${{ matrix.cxx }} CXXFLAGS="-O2 -g -Werror"
+      - name: Test with sanitizers
+        run: make sanitize CXX=${{ matrix.cxx }}
+
+  cmake:
+    name: cmake / ${{ matrix.os }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            preset: ci
+          - os: ubuntu-latest
+            preset: sanitize
+          # MSVC; the bash CLI tests are skipped on Windows (see CMakeLists.txt).
+          - os: windows-latest
+            preset: release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}

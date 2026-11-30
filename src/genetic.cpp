@@ -1,215 +1,156 @@
-#include <iostream>
-#include <math.h>
-#include <cstdlib>
+#include "genetic.hpp"
 
-using namespace std;
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <random>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
-// board size NxN
-int N = 8;
+namespace nqueens {
 
-// inital population size
-int PopSize;
+namespace {
 
-// takes the top 'SurvivalRate'%
-double SurvivalRate = 0.05;
-
-// determines to percentage of random queen postions in a board to alter
-double MutationRate;
-
-class Board {
-	public:
-		int* queens;
-
-		Board() {
-			queens = new int[N];
-
-			srand((unsigned)time(0));
-			for(int j=0; j<N; j++) {
-				queens[j]=(rand()%N);
-			}
-		}
-
-		void Print() {
-			for(int i=0; i<N; i++) {
-				for(int j=0; j<queens[i]; j++) {
-					cout << "| ";
-				}
-				cout << "|Q";
-				for(int j=0; j<N-queens[i]-1; j++) {
-					cout << "| ";
-				}
-				cout << "|\n";
-			}
-			cout << "Conflicts: " << Conflicts() << "\n\n";
-		}
-
-		int Conflicts() {
-			int colCount[N]={0};
-			int upperDiagCount[(2*N)-1]={0};
-			int lowerDiagCount[(2*N)-1]={0};
-
-			for(int i=0; i<N; i++) {
-				colCount[queens[i]] += 1;
-				upperDiagCount[queens[i]+i]+=1;
-				lowerDiagCount[(N-queens[i])+i-1]+=1;
-			}
-			int conflicts = 0;
-			for(int i=0; i<2*N-1; i++) {
-				if(i<N) {
-					conflicts += ((colCount[i]-1)*colCount[i])/2;
-				}
-				conflicts += ((upperDiagCount[i]-1)*upperDiagCount[i])/2;
-				conflicts += ((lowerDiagCount[i]-1)*lowerDiagCount[i])/2;
-			}
-			return conflicts;
-		}
-
-		void Mutate() {
-			int mutationCount = max(min((int)floor(MutationRate*N), N), 1);
-			//cout << mutationCount << endl;
-			for(int i=0; i<mutationCount; i++) {
-				//random pos
-				int j=(rand()%N);
-				//cout << "pos: " << j << endl;
-				//random value
-				char v =(rand()%N);
-				queens[j]=v;
-			}
-		}
-
-		Board Mate(Board Parent) {
-			Board Child;
-			// random pos between 1 and N-1
-			int r=(rand()%(N-1))+1;
-			for(int i=0; i<r; i++) {
-				Child.queens[i]=queens[i];
-			}
-			for(int i=r; i<N; i++) {
-				Child.queens[i]=Parent.queens[i];
-			}
-			return Child;
-		}
+struct Individual {
+    Board genes;  // always a permutation of 0..n-1
+    long long conflicts = 0;
 };
 
-// the population of boards
-Board* Population;
+}  // namespace
 
-void InitializePopulation() {
-	Population = new Board[PopSize];
-	for(int i=0; i<PopSize; i++) {
-		Population[i] = Board();
-	}
+GeneticParams default_genetic_params(int n) {
+    GeneticParams params;
+    const long long squares = static_cast<long long>(n) * n;
+    params.population_size = static_cast<int>(std::clamp<long long>(squares, 512, 10240));
+    params.survival_rate = 0.05;
+    params.mutation_rate = n > 0 ? 1.0 / n : 1.0;
+    return params;
 }
 
-// modded quicksort
-void sortPopulation(int L, int R) {
-	int i = L, j = R;
-	Board tmp;
-	int pivot = Population[(L+R)/2].Conflicts();
-	while(i <= j) {
-		while(Population[i].Conflicts() < pivot) {
-			i++;
-		}
+GeneticResult solve_genetic(int n, const GeneticParams& params, std::uint32_t seed,
+                            const GeneticProgress& on_progress) {
+    if (n < 1) {
+        throw std::invalid_argument("n must be at least 1");
+    }
+    if (params.population_size < 2) {
+        throw std::invalid_argument("population size must be at least 2");
+    }
+    if (!(params.survival_rate > 0.0 && params.survival_rate < 1.0)) {
+        throw std::invalid_argument("survival rate must be between 0 and 1 (exclusive)");
+    }
+    if (!(params.mutation_rate >= 0.0 && params.mutation_rate <= 1.0)) {
+        throw std::invalid_argument("mutation rate must be between 0 and 1");
+    }
 
-		while(Population[j].Conflicts() > pivot) {
-			j--;
-		}
+    GeneticResult result;
+    if (!has_solution(n)) {
+        return result;
+    }
 
-		if(i <= j) {
-			tmp = Population[i];
-			Population[i] = Population[j];
-			Population[j] = tmp;
-			i++;
-			j--;
-		}
-	};
+    std::mt19937 rng(seed);
 
-	if(L < j) {
-		sortPopulation(L, j);
-	}
-	if(i < R) {
-		sortPopulation(i, R);
-	}
+    const int popSize = params.population_size;
+    const int survivors = std::clamp(static_cast<int>(std::floor(popSize * params.survival_rate)), 1,
+                                     popSize - 1);
+    int swaps = static_cast<int>(std::floor(params.mutation_rate * n));
+    if (params.mutation_rate > 0.0) {
+        swaps = std::max(swaps, 1);
+    }
+
+    // Every board is a random permutation, so no two queens ever share a
+    // column; only diagonal conflicts remain to be bred out.
+    std::vector<Individual> population(popSize);
+    for (Individual& individual : population) {
+        individual.genes.resize(n);
+        std::iota(individual.genes.begin(), individual.genes.end(), 0);
+        std::shuffle(individual.genes.begin(), individual.genes.end(), rng);
+        individual.conflicts = count_conflicts(individual.genes);
+    }
+
+    std::uniform_int_distribution<int> randomSurvivor(0, survivors - 1);
+    std::uniform_int_distribution<int> randomRow(0, n - 1);
+    std::vector<int> rowOf(n);  // scratch for crossover: column -> row in child
+
+    // Swapping two rows keeps the board a permutation.
+    auto mutate = [&](Board& genes) {
+        for (int m = 0; m < swaps; ++m) {
+            std::swap(genes[randomRow(rng)], genes[randomRow(rng)]);
+        }
+    };
+
+    // Partially mapped crossover (swap form): start from the mother, then for
+    // each row in a random slice [a, b), swap the father's column for that row
+    // into place. Fitness depends on which row holds which column, and this
+    // keeps most columns in the row either parent had them, unlike
+    // order-based crossovers.
+    auto crossover = [&](const Board& mother, const Board& father, Board& child) {
+        int a = randomRow(rng);
+        int b = randomRow(rng);
+        if (a > b) std::swap(a, b);
+        ++b;
+
+        child = mother;
+        for (int row = 0; row < n; ++row) rowOf[child[row]] = row;
+        for (int row = a; row < b; ++row) {
+            const int want = father[row];
+            const int from = rowOf[want];
+            if (from == row) continue;
+            const int displaced = child[row];
+            child[row] = want;
+            child[from] = displaced;
+            rowOf[want] = row;
+            rowOf[displaced] = from;
+        }
+    };
+
+    long long lastReported = -1;
+    auto byFitness = [](const Individual& a, const Individual& b) {
+        return a.conflicts < b.conflicts;
+    };
+
+    for (long long generation = 0;; ++generation) {
+        // Only the survivors need to be ordered; the rest are overwritten.
+        std::partial_sort(population.begin(), population.begin() + survivors, population.end(),
+                          byFitness);
+
+        const Individual& best = population.front();
+        if (best.conflicts != lastReported) {
+            lastReported = best.conflicts;
+            if (on_progress) {
+                on_progress(generation, best.conflicts);
+            }
+        }
+
+        result.generations = generation;
+        if (best.conflicts == 0 ||
+            (params.max_generations >= 0 && generation >= params.max_generations)) {
+            break;
+        }
+
+        // The single best board is kept untouched so progress is never lost.
+        // The other survivors are mutated too: freezing them all makes the
+        // population collapse into copies of one local optimum.
+        for (int i = 1; i < survivors; ++i) {
+            mutate(population[i].genes);
+            population[i].conflicts = count_conflicts(population[i].genes);
+        }
+
+        // Everyone else is replaced by a mutated child of two random survivors.
+        for (int i = survivors; i < popSize; ++i) {
+            const Board& mother = population[randomSurvivor(rng)].genes;
+            const Board& father = population[randomSurvivor(rng)].genes;
+            Board& child = population[i].genes;
+            crossover(mother, father, child);
+            mutate(child);
+            population[i].conflicts = count_conflicts(child);
+        }
+    }
+
+    result.best = population.front().genes;
+    result.conflicts = population.front().conflicts;
+    result.solved = result.conflicts == 0;
+    return result;
 }
 
-int Genetic() {
-	int numberOfMoves=0;
-
-	int lastNumberOfConflictsInPopulation = -1;
-	while(true) {
-		// sort population by fitness level
-		sortPopulation(0, PopSize-1);
-		int fewestConflictsInPopulation = Population[0].Conflicts();
-		if(lastNumberOfConflictsInPopulation != fewestConflictsInPopulation) {
-			lastNumberOfConflictsInPopulation = fewestConflictsInPopulation;
-			cout << "Conflicts: " << fewestConflictsInPopulation << endl;
-		}
-		if(fewestConflictsInPopulation == 0) {
-			break;
-		}
-
-		// mate the top 'SurvivalRate' of the population
-		// each board will mate with '1-SurvivalRate' others of the 'SurvivalRate' population
-		// the childern will replace the other '1-SurvivalRate' of the population
-		int cut = min(PopSize - 1, max((int)floor(PopSize*SurvivalRate), 1));
-		int numberOfKids = floor(1/SurvivalRate)-1;
-		for(int i=cut, j=0; i<PopSize; i+=numberOfKids, j++) {
-			for(int k=0; k<numberOfKids; k++) {
-				Population[i+k]=Population[j].Mate(Population[(j+k)%cut]);
-			}
-		}
-
-		// mutate every board with the mutation rate
-		for(int i=0; i<PopSize; i++) {
-			Population[i].Mutate();
-		}
-
-		// now that we have a new generation incrment the number of moves
-		numberOfMoves++;
-	}
-
-	return numberOfMoves;
-}
-
-int main(int argc, const char *argv[]) {
-	if(argc == 5) {
-		N = atoi(argv[1]);
-		PopSize = atoi(argv[2]);
-		SurvivalRate = atof(argv[3]);
-		MutationRate = atof(argv[4]);
-	} else if(argc > 2) {
-		cerr << "Usage:\n\t" << argv[0] << endl;
-		cerr << "\t" << argv[0] << " [Number of Queens]" << endl;
-		cerr << "\t" << argv[0] << " [Number of Queens] [Population Size] [Survival Rate] [Mutation Rate]" << endl;
-		exit(1);
-	} else {
-		if(argc == 2) {
-			N = atoi(argv[1]);
-		}
-		PopSize = max(min(N*N, 10240), 512);
-		MutationRate = 1.0/(double)N;
-	}
-	if(N < 4) {
-		cerr << "No solutions. The number of Queens is less than 4." << endl;
-		exit(2);
-	}
-
-	PopSize = max(min(PopSize, 10240), 512);
-	SurvivalRate = max(min(SurvivalRate, 1.0), 0.0);
-	MutationRate = max(min(MutationRate, 1.0), 0.0);
-
-	cout << "Number of queens: " << N << endl;
-	cout << "Population size: " << PopSize << endl;
-	cout << "Survivial rate: " << SurvivalRate << endl;
-	cout << "Mutation rate: " << MutationRate << endl;
-
-	InitializePopulation();
-
-	cout << "Number of Moves: " << Genetic() << endl;
-
-	if(N<=20) {
-		Population[0].Print();
-	}
-
-	return 0;
-}
+}  // namespace nqueens
