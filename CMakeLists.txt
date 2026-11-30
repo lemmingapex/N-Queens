@@ -16,11 +16,14 @@ endif()
 # For clangd and other editor tooling.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Plain -std=c++17, not gnu++17. This has to be the global default: setting
+# CXX_EXTENSIONS on an INTERFACE target does not reach the targets linking it.
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 # --- Shared compile settings -------------------------------------------------
 
 add_library(nqueens_options INTERFACE)
 target_compile_features(nqueens_options INTERFACE cxx_std_17)
-set_target_properties(nqueens_options PROPERTIES CXX_EXTENSIONS OFF)
 
 if(MSVC)
     target_compile_options(nqueens_options INTERFACE /W4 /permissive-)
@@ -69,9 +72,11 @@ install(TARGETS nqueens RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(NQUEENS_BUILD_TESTS)
     enable_testing()
 
-    add_executable(run_tests tests/tests.cpp)
-    target_link_libraries(run_tests PRIVATE nqueens_lib)
-    add_test(NAME unit COMMAND run_tests)
+    # Not "run_tests": Visual Studio and Xcode reserve RUN_TESTS for the
+    # built-in target that runs ctest, and Windows file names ignore case.
+    add_executable(nqueens_tests tests/tests.cpp)
+    target_link_libraries(nqueens_tests PRIVATE nqueens_lib)
+    add_test(NAME unit COMMAND nqueens_tests)
 
     # The CLI tests are a bash script. On Windows, `bash` may resolve to WSL,
     # which can't run the native .exe files, so they only run elsewhere.

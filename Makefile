@@ -21,7 +21,7 @@ ifeq "$(OS)" "Windows_NT"
 endif
 
 PROG = nqueens$(EXE)
-TEST_BIN = $(BUILD)/run_tests$(EXE)
+TEST_BIN = $(BUILD)/nqueens_tests$(EXE)
 
 LIB_SRCS = src/board.cpp src/backtrack.cpp src/genetic.cpp src/min_conflicts.cpp src/construct.cpp src/cli.cpp
 LIB_OBJS = $(LIB_SRCS:%.cpp=$(BUILD)/%.o)
@@ -48,8 +48,8 @@ test: $(TEST_BIN) $(PROG)
 SAN_FLAGS = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 sanitize:
 	$(MAKE) BUILD=build/make-sanitize CXXFLAGS="$(SAN_FLAGS)" LDFLAGS="$(SAN_FLAGS)" \
-		build/make-sanitize/run_tests$(EXE)
-	./build/make-sanitize/run_tests$(EXE)
+		build/make-sanitize/nqueens_tests$(EXE)
+	./build/make-sanitize/nqueens_tests$(EXE)
 
 clean:
 	rm -rf build/make build/make-sanitize $(PROG)
